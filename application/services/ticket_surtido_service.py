@@ -6,11 +6,13 @@ from datetime import datetime
 from application.dto.ticket_surtido_dto import ActualizarEstadoTicketDTO
 from core.exceptions import (
     EntityNotFoundError,
+    StockInsuficienteError,
     TicketsNoCompletadosError,
     TransicionEstadoInvalidaError,
 )
 from domain.entities.ticket_surtido import TicketSurtido
 from domain.enums.estados import EstadoOrden, EstadoTicket
+from domain.repositories.inventario_ubicacion_repository import InventarioUbicacionRepository
 from domain.repositories.numero_parte_repository import NumeroParteRepository
 from domain.repositories.orden_compra_repository import OrdenCompraRepository
 from domain.repositories.ticket_surtido_repository import TicketSurtidoRepository
@@ -22,7 +24,7 @@ class TicketSurtidoService:
     TRANSICIONES_VALIDAS = {
         EstadoTicket.PENDIENTE: [EstadoTicket.EN_SURTIDO],
         EstadoTicket.EN_SURTIDO: [EstadoTicket.COMPLETADO],
-        EstadoTicket.COMPLETADO: [],
+        EstadoTicket.COMPLETADO: [],  # Terminal state
     }
 
     def __init__(
@@ -30,10 +32,12 @@ class TicketSurtidoService:
         ticket_repository: TicketSurtidoRepository,
         orden_repository: OrdenCompraRepository,
         numero_parte_repository: NumeroParteRepository,
+        inventario_ubicacion_repository: InventarioUbicacionRepository,
     ):
         self.ticket_repository = ticket_repository
         self.orden_repository = orden_repository
         self.numero_parte_repository = numero_parte_repository
+        self.inventario_repo = inventario_ubicacion_repository
 
     def generar_tickets(self, orden_id: int) -> list[TicketSurtido]:
         """Generate fulfillment tickets for an order in EN_PROCESO state."""
@@ -56,18 +60,25 @@ class TicketSurtidoService:
         items_data = []
         for item in orden.items:
             numero_parte = self.numero_parte_repository.get_by_id(item.numero_parte_id)
+            # Get locations where this part is stored (for picking reference)
+            ubicaciones = self.inventario_repo.get_by_numero_parte_fifo(numero_parte.id)
+            ubicaciones_info = [
+                {"ubicacion_id": inv.ubicacion_id, "cantidad": inv.cantidad, "fecha_ingreso": inv.fecha_ingreso.isoformat()}
+                for inv in ubicaciones
+            ]
             items_data.append({
+                "numero_parte_id": numero_parte.id,
                 "numero_parte_codigo": numero_parte.codigo,
                 "numero_parte_descripcion": numero_parte.descripcion,
                 "cantidad": item.cantidad,
-                "ubicacion": numero_parte.ubicacion,
+                "ubicaciones_fifo": ubicaciones_info,
             })
 
         numero_ticket = self.ticket_repository.generar_numero_ticket()
         ticket = TicketSurtido(
             numero_ticket=numero_ticket,
             orden_compra_id=orden_id,
-            estado=EstadoTicket.PENDIENTE,
+            estado=EstadoTicket.EN_SURTIDO,
             items_json=json.dumps(items_data),
         )
         ticket = self.ticket_repository.create(ticket)
@@ -154,14 +165,50 @@ class TicketSurtidoService:
             )
 
     def _verificar_y_entregar_orden(self, orden_id: int) -> None:
-        """Check if all tickets are completed and mark order as delivered."""
+        """Check if all tickets are completed, debit inventory using FIFO, and mark order as delivered."""
         pendientes = self.ticket_repository.count_no_completados(orden_id)
         if pendientes == 0:
-            orden = self.orden_repository.get_by_id(orden_id)
+            orden = self.orden_repository.get_with_items(orden_id)
             if orden and orden.estado == EstadoOrden.EN_PROCESO:
+                # Debit inventory using FIFO for each item in the order
+                self._debitar_inventario_fifo(orden)
+
                 orden.estado = EstadoOrden.ENTREGADA
                 orden.fecha_entrega = datetime.utcnow()
                 self.orden_repository.update(orden)
+
+    def _debitar_inventario_fifo(self, orden) -> None:
+        """Debit inventory using FIFO method for all items in the order."""
+        for item in orden.items:
+            numero_parte = self.numero_parte_repository.get_by_id(item.numero_parte_id)
+            cantidad_a_consumir = item.cantidad
+
+            # Get inventory records ordered by fecha_ingreso (oldest first)
+            inventarios = self.inventario_repo.get_by_numero_parte_fifo(item.numero_parte_id)
+
+            # Verify sufficient stock
+            stock_total = sum(inv.cantidad for inv in inventarios)
+            if stock_total < cantidad_a_consumir:
+                raise StockInsuficienteError(
+                    numero_parte_codigo=numero_parte.codigo,
+                    disponible=stock_total,
+                    solicitado=cantidad_a_consumir,
+                )
+
+            # Consume from oldest lots first (FIFO)
+            for inv in inventarios:
+                if cantidad_a_consumir <= 0:
+                    break
+
+                if inv.cantidad <= cantidad_a_consumir:
+                    # Consume entire lot
+                    cantidad_a_consumir -= inv.cantidad
+                    self.inventario_repo.delete(inv.id)
+                else:
+                    # Partial consumption
+                    inv.cantidad -= cantidad_a_consumir
+                    cantidad_a_consumir = 0
+                    self.inventario_repo.update(inv)
 
     def verificar_todos_completados(self, orden_id: int) -> bool:
         """Check if all tickets for an order are completed."""

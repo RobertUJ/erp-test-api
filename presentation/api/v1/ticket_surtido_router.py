@@ -22,6 +22,9 @@ from infrastructure.repositories.sqlmodel_orden_compra_repository import (
 from infrastructure.repositories.sqlmodel_ticket_surtido_repository import (
     SQLModelTicketSurtidoRepository,
 )
+from infrastructure.repositories.sqlmodel_inventario_ubicacion import (
+    SQLModelInventarioUbicacionRepository,
+)
 
 router = APIRouter()
 
@@ -31,7 +34,8 @@ def get_service(db: Session = Depends(get_db)) -> TicketSurtidoService:
     ticket_repo = SQLModelTicketSurtidoRepository(db)
     orden_repo = SQLModelOrdenCompraRepository(db)
     np_repo = SQLModelNumeroParteRepository(db)
-    return TicketSurtidoService(ticket_repo, orden_repo, np_repo)
+    inventario_repo = SQLModelInventarioUbicacionRepository(db)
+    return TicketSurtidoService(ticket_repo, orden_repo, np_repo, inventario_repo)
 
 
 def _build_ticket_response(ticket) -> TicketSurtidoResponseDTO:

@@ -13,13 +13,22 @@ class ActualizarEstadoTicketDTO(BaseModel):
     estado: EstadoTicket
 
 
+class UbicacionFIFODTO(BaseModel):
+    """DTO for location info in FIFO order."""
+
+    ubicacion_id: int
+    cantidad: int
+    fecha_ingreso: str
+
+
 class TicketItemDTO(BaseModel):
     """DTO for an item within a ticket."""
 
+    numero_parte_id: int | None = None
     numero_parte_codigo: str
     numero_parte_descripcion: str
     cantidad: int
-    ubicacion: str
+    ubicaciones_fifo: list[UbicacionFIFODTO] = []
 
 
 class TicketSurtidoResponseDTO(BaseModel):

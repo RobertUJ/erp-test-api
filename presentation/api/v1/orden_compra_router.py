@@ -26,6 +26,9 @@ from infrastructure.repositories.sqlmodel_orden_compra_repository import (
 from infrastructure.repositories.sqlmodel_inventario_ubicacion import (
     SQLModelInventarioUbicacionRepository,
 )
+from infrastructure.repositories.sqlmodel_ticket_surtido_repository import (
+    SQLModelTicketSurtidoRepository,
+)
 from presentation.api.responses import MessageResponse
 
 router = APIRouter()
@@ -36,7 +39,8 @@ def get_service(db: Session = Depends(get_db)) -> OrdenCompraService:
     orden_repo = SQLModelOrdenCompraRepository(db)
     np_repo = SQLModelNumeroParteRepository(db)
     inventario_repo = SQLModelInventarioUbicacionRepository(db)
-    return OrdenCompraService(orden_repo, np_repo, inventario_repo)
+    ticket_repo = SQLModelTicketSurtidoRepository(db)
+    return OrdenCompraService(orden_repo, np_repo, inventario_repo, ticket_repo)
 
 
 def _build_item_response(item) -> OrdenCompraItemResponseDTO:

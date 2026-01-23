@@ -1,5 +1,6 @@
 """Service for OrdenCompra business operations."""
 
+import json
 from datetime import datetime
 from decimal import Decimal
 
@@ -18,10 +19,12 @@ from core.exceptions import (
 )
 from domain.entities.orden_compra import OrdenCompra
 from domain.entities.orden_compra_item import OrdenCompraItem
-from domain.enums.estados import EstadoOrden
+from domain.entities.ticket_surtido import TicketSurtido
+from domain.enums.estados import EstadoOrden, EstadoTicket
 from domain.repositories.numero_parte_repository import NumeroParteRepository
 from domain.repositories.orden_compra_repository import OrdenCompraRepository
 from domain.repositories.inventario_ubicacion_repository import InventarioUbicacionRepository
+from domain.repositories.ticket_surtido_repository import TicketSurtidoRepository
 
 
 class OrdenCompraService:
@@ -38,11 +41,13 @@ class OrdenCompraService:
         self,
         orden_repository: OrdenCompraRepository,
         numero_parte_repository: NumeroParteRepository,
-        inventario_ubicacion_repository: InventarioUbicacionRepository | None = None,
+        inventario_ubicacion_repository: InventarioUbicacionRepository,
+        ticket_repository: TicketSurtidoRepository,
     ):
         self.orden_repository = orden_repository
         self.numero_parte_repository = numero_parte_repository
         self.inventario_repo = inventario_ubicacion_repository
+        self.ticket_repository = ticket_repository
 
     def _get_stock(self, numero_parte_id: int) -> int:
         """Get calculated stock for a part number from all locations."""
@@ -214,12 +219,54 @@ class OrdenCompraService:
         return self.orden_repository.update(orden)
 
     def procesar(self, id: int) -> OrdenCompra:
-        """Process an order (CONFIRMADA -> EN_PROCESO)."""
-        orden = self.obtener_por_id(id)
+        """Process an order (CONFIRMADA -> EN_PROCESO) and generate fulfillment ticket."""
+        orden = self.obtener_con_items(id)
         self._verificar_transicion(orden, EstadoOrden.EN_PROCESO)
 
         orden.estado = EstadoOrden.EN_PROCESO
-        return self.orden_repository.update(orden)
+        orden = self.orden_repository.update(orden)
+
+        # Automatically generate fulfillment ticket
+        self._generar_ticket(orden)
+
+        return orden
+
+    def _generar_ticket(self, orden: OrdenCompra) -> TicketSurtido:
+        """Generate fulfillment ticket for the order with FIFO location info."""
+        # Check if tickets already exist
+        existing_tickets = self.ticket_repository.get_by_orden(orden.id)
+        if existing_tickets:
+            return existing_tickets[0]
+
+        # Build items data with FIFO location info
+        items_data = []
+        for item in orden.items:
+            numero_parte = self.numero_parte_repository.get_by_id(item.numero_parte_id)
+            ubicaciones = self.inventario_repo.get_by_numero_parte_fifo(numero_parte.id)
+            ubicaciones_info = [
+                {
+                    "ubicacion_id": inv.ubicacion_id,
+                    "cantidad": inv.cantidad,
+                    "fecha_ingreso": inv.fecha_ingreso.isoformat()
+                }
+                for inv in ubicaciones
+            ]
+            items_data.append({
+                "numero_parte_id": numero_parte.id,
+                "numero_parte_codigo": numero_parte.codigo,
+                "numero_parte_descripcion": numero_parte.descripcion,
+                "cantidad": item.cantidad,
+                "ubicaciones_fifo": ubicaciones_info,
+            })
+
+        numero_ticket = self.ticket_repository.generar_numero_ticket()
+        ticket = TicketSurtido(
+            numero_ticket=numero_ticket,
+            orden_compra_id=orden.id,
+            estado=EstadoTicket.EN_SURTIDO,
+            items_json=json.dumps(items_data),
+        )
+        return self.ticket_repository.create(ticket)
 
     def entregar(self, id: int) -> OrdenCompra:
         """Mark order as delivered (EN_PROCESO -> ENTREGADA).
